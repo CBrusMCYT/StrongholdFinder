@@ -18,6 +18,7 @@ class StrongholdModule : public Module {
     std::mutex mMutex;
     std::vector<Throw> mThrows;
     Throw mNow{};
+    std::string mManual;
     bool mHasPlayer = false;
     std::chrono::steady_clock::time_point mDown{};
     float hudPosX = 40.f, hudPosY = 200.f, mTextSize = 22.f;
@@ -112,8 +113,10 @@ public:
     bool onMenuConfigChanged(std::string_view key, std::string_view value) override {
         std::lock_guard lock(mMutex);
         if (key == "manualXZYaw") {
+            mManual = value;
+        } else if (key == "tambahButton") {
             Throw t{};
-            if (std::sscanf(std::string(value).c_str(), "%lf %lf %lf", &t.x, &t.z, &t.yaw) == 3)
+            if (std::sscanf(mManual.c_str(), "%lf %lf %lf", &t.x, &t.z, &t.yaw) == 3)
                 mThrows.push_back(t);
         } else if (key == "resetButton") mThrows.clear();
         else return false;
@@ -134,5 +137,6 @@ public:
         j["textSize"] = mTextSize;
         j["manualXZYaw"] = "";
         j["resetButton"] = false;
+        j["tambahButton"] = false;
     }
 };
