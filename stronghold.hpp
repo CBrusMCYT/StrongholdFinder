@@ -26,7 +26,7 @@ class StrongholdModule : public Module {
     Throw mNow{};
     std::string mManual;
     static constexpr const char* kEyeButton = "bedrocktools.Stronghold.Eye";
-    static constexpr int kAllActors = 1;
+    static constexpr int kEyeOfEnder = 70; // ActorType::EyeOfEnder
     struct Track { float sx, sz, ex, ez; };
     std::unordered_set<const void*> mOld;
     std::unordered_map<const void*, Track> mTracks;
@@ -36,7 +36,7 @@ class StrongholdModule : public Module {
 
     void scan(bedrocktools::sdk::Actor* player) {
         if (mTicksLeft <= 0) return;
-        const bedrocktools::sdk::NearbyActors nearby{player, {24.0f, 32.0f, 24.0f}, kAllActors};
+        const bedrocktools::sdk::NearbyActors nearby{player, {24.0f, 32.0f, 24.0f}, kEyeOfEnder};
         const auto me = player->position();
         for (const auto& entry : nearby.entries()) {
             auto* actor = entry.actor;
@@ -65,7 +65,8 @@ class StrongholdModule : public Module {
 
     bool mHasPlayer = false;
     std::chrono::steady_clock::time_point mDown{};
-    float positionX = 240.f, positionY = 210.f, mTextSize = 20.f;
+    float hudPosX = 20.f, hudPosY = 200.f, mTextSize = 20.f;
+    int mMenuLang = -1;
     float mButtonOpacity = 0.9f, mPanelOpacity = 0.65f;
     int mLang = 0, mNetherY = 25;
     bool mShowThrows = true;
@@ -73,25 +74,49 @@ class StrongholdModule : public Module {
 
     const char* tr(const char* id, const char* en) const { return mLang == 1 ? en : id; }
 
+    // Titik temu berbobot jarak, plus perkiraan galat (asumsi meleset sudut 0.05 derajat)
     std::string result() const {
-        if (mThrows.size() < 2) return std::to_string(2 - mThrows.size()) + tr(" lemparan lagi", " more throw(s)");
-        double a = 0, b = 0, c = 0, d = 0, e = 0;
-        for (const auto& t : mThrows) {
-            double r = t.yaw * 3.14159265358979 / 180.0;
-            double nx = std::cos(r), nz = std::sin(r), k = nx * t.x + nz * t.z;
-            a += nx * nx; b += nx * nz; c += nz * nz; d += nx * k; e += nz * k;
+        if (mThrows.size() < 2) return std::to_string(2 - mThrows.size()) + tr(" lemparan lagi", " more throw(s) needed");
+        constexpr double kRad = 3.14159265358979 / 180.0, kSigma = 0.05 * kRad;
+        double x = 0, z = 0, a = 0, b = 0, c = 0;
+        for (int pass = 0; pass < 3; ++pass) {
+            double d = 0, e = 0;
+            a = b = c = 0;
+            for (const auto& t : mThrows) {
+                const double nx = std::cos(t.yaw * kRad), nz = std::sin(t.yaw * kRad);
+                const double dist = pass == 0 ? 1000.0 : std::fmax(std::hypot(x - t.x, z - t.z), 50.0);
+                const double w = 1.0 / (dist * dist), k = nx * t.x + nz * t.z;
+                a += w * nx * nx; b += w * nx * nz; c += w * nz * nz;
+                d += w * nx * k; e += w * nz * k;
+            }
+            const double det = a * c - b * b;
+            if (det <= (a + c) * (a + c) * 1e-7) return tr("Sudut terlalu mirip, geser ke samping", "Angles too similar, move sideways");
+            x = (c * d - b * e) / det;
+            z = (a * e - b * d) / det;
         }
-        double det = a * c - b * b;
-        if (det < 0.000001) return tr("Sudut terlalu mirip, geser ke samping", "Angles too similar, move sideways");
-        double x = (c * d - b * e) / det, z = (a * e - b * d) / det;
+        bool inconsistent = false;
         for (const auto& t : mThrows) {
-            double r = t.yaw * 3.14159265358979 / 180.0;
-            if ((x - t.x) * -std::sin(r) + (z - t.z) * std::cos(r) <= 0)
-                return tr("Garis berlawanan, cek input", "Lines diverge, check input");
+            const double sn = std::sin(t.yaw * kRad), cs = std::cos(t.yaw * kRad);
+            const double along = (x - t.x) * -sn + (z - t.z) * cs;
+            if (along <= 0) return tr("Garis berlawanan, reset lalu ulangi", "Lines diverge, reset and retry");
+            const double side = std::fabs((x - t.x) * cs + (z - t.z) * sn);
+            if (std::atan2(side, along) > 0.5 * kRad) inconsistent = true;
         }
+        const double smallest = (a + c) / 2 - std::sqrt((a - c) * (a - c) / 4 + b * b);
+        const double error = kSigma / std::sqrt(std::fmax(smallest, 1e-18));
         char out[96];
         std::snprintf(out, sizeof(out), "Overworld %.0f 0 %.0f\nNether %.0f %d %.0f", x, z, std::floor(x / 8), mNetherY, std::floor(z / 8));
-        return out;
+        std::string text = out;
+        std::snprintf(out, sizeof(out), "\n%s +-%.0f block", tr("Galat", "Error"), error);
+        text += out;
+        if (inconsistent) text += tr("\nLemparan tidak cocok, reset", "\nThrows disagree, reset");
+        else if (error > 16) text += tr("\nGeser lebih jauh, lempar lagi", "\nMove further, throw again");
+        else if (error <= 8) {
+            std::snprintf(out, sizeof(out), "\n%s %.0f, %.0f", tr("Tangga kemungkinan", "Likely stairs"),
+                          std::round((x - 4) / 16) * 16 + 4, std::round((z - 4) / 16) * 16 + 4);
+            text += out;
+        }
+        return text;
     }
 
     std::string icon(const char* const (&glyph)[10], bool pressed) const {
@@ -164,9 +189,9 @@ class StrongholdModule : public Module {
                                             "#llg##gll#", ".##llll##.", "...####...", "..........", ".........."};
         static const char* const reset[10] = {".#######..", ".##....##.", ".##....##.", ".##....##.", ".#######..",
                                               ".##.##....", ".##..##...", ".##...##..", ".##....##.", ".........."};
-        addButton(kButton, "SH (manual)", pin, pl::modmenu::ButtonBehavior::Hold, 0);
-        addButton(kEyeButton, "Eye", eye, pl::modmenu::ButtonBehavior::Click, 1);
-        addButton(kReset, "Reset", reset, pl::modmenu::ButtonBehavior::Click, 2);
+        addButton(kButton, tr("Catat manual", "Manual record"), pin, pl::modmenu::ButtonBehavior::Hold, 0);
+        addButton(kEyeButton, tr("Lacak Eye", "Track Eye"), eye, pl::modmenu::ButtonBehavior::Click, 1);
+        addButton(kReset, tr("Ulang", "Reset"), reset, pl::modmenu::ButtonBehavior::Click, 2);
     }
 
 public:
@@ -194,6 +219,7 @@ public:
         pl::modmenu::unregisterButton(kEyeButton);
         pl::modmenu::unregisterButton(kReset);
         submitDrawCommands(moduleId, {});
+        pl::modmenu::submitHudEditorElements(moduleId, {});
     }
 
     void onFrame() override {
@@ -220,13 +246,14 @@ public:
                 }
             }
             const std::string out = result();
-            const auto split = out.find('\n');
-            rows.push_back({out.substr(0, split), 0xFFFFE866});
-            if (split != std::string::npos) rows.push_back({out.substr(split + 1), 0xFFFF8A65});
+            for (std::size_t from = 0, n = 0; from <= out.size(); ++n) {
+                const auto to = std::min(out.find('\n', from), out.size());
+                rows.push_back({out.substr(from, to - from), n == 0 ? 0xFFFFE866 : n == 1 ? 0xFFFF8A65 : 0xFFC6C6C6});
+                from = to + 1;
+            }
         }
         const float line = mTextSize * 1.35f, width = mTextSize * 18.f;
-        const float height = line * rows.size() + 12.f, top = positionY - line / 2 - 6.f;
-        const float left = positionX - width / 2;
+        const float height = line * rows.size() + 12.f, top = hudPosY, left = hudPosX;
         const auto alpha = static_cast<std::uint32_t>(mPanelOpacity * 255) << 24;
         std::vector<PLModMenu_DrawCommand> cmds;
         auto box = [&](float x, float y, float w, float h, std::uint32_t color) {
@@ -239,11 +266,11 @@ public:
         box(left - 3, top - 3, width + 6, height + 6, alpha | 0x1E1E1F);
         box(left, top, width, height, alpha | 0x48494A);
         box(left, top, width, line + 3, alpha | 0x313233);
-        float y = positionY;
+        float y = top + 6.f + line / 2;
         for (const auto& row : rows) {
             PLModMenu_DrawCommand c{};
             c.type = PL_DRAW_TEXT;
-            c.x = positionX; c.y = y;
+            c.x = left + width / 2; c.y = y;
             c.w = c.h = 1.f;
             c.size = mTextSize;
             c.color = row.color;
@@ -252,12 +279,24 @@ public:
             y += line;
         }
         submitDrawCommands(moduleId, cmds);
+
+        pl::modmenu::HudEditorElement element;
+        element.elementId = "bedrocktools.Stronghold.Panel";
+        element.displayName = tr("Panel Stronghold", "Stronghold Panel");
+        element.positionKeyX = "hudPosX";
+        element.positionKeyY = "hudPosY";
+        element.x = left;
+        element.y = top;
+        element.width = width;
+        element.height = height;
+        const std::vector<pl::modmenu::HudEditorElement> elements{element};
+        pl::modmenu::submitHudEditorElements(moduleId, elements);
     }
 
     bool onMenuConfigChanged(std::string_view key, std::string_view value) override {
         std::lock_guard lock(mMutex);
-        if (key == "manualXZYaw") mManual = value;
-        else if (key == "tambahButton") {
+        if (key == "manualXZYaw" || key == "Manual X Z Yaw") mManual = value;
+        else if (key == "Tambah lemparan button" || key == "Add throw button") {
             Throw t{};
             if (std::sscanf(mManual.c_str(), "%lf %lf %lf", &t.x, &t.z, &t.yaw) == 3) mThrows.push_back(t);
         } else return false;
@@ -266,14 +305,17 @@ public:
 
     void loadConfig(const nlohmann::json& j) override {
         const float oldOpacity = mButtonOpacity;
-        positionX = j.value("positionX", positionX);
-        positionY = j.value("positionY", positionY);
-        mTextSize = std::fmax(j.value("textSize", mTextSize), 12.f);
-        mButtonOpacity = std::fmax(j.value("buttonOpacity", mButtonOpacity), 0.15f);
-        mPanelOpacity = j.value("panelOpacity", mPanelOpacity);
-        mNetherY = j.value("netherY", mNetherY);
-        mShowThrows = j.value("showThrows", mShowThrows);
-        const std::string lang = j.value("language", std::to_string(mLang));
+        auto read = [&](const char* id, const char* en, auto current) {
+            return j.value(id, j.value(en, current));
+        };
+        hudPosX = j.value("hudPosX", hudPosX);
+        hudPosY = j.value("hudPosY", hudPosY);
+        mTextSize = std::fmax(read("Ukuran teks", "Text size", mTextSize), 12.f);
+        mButtonOpacity = std::fmax(read("Opacity tombol", "Button opacity", mButtonOpacity), 0.15f);
+        mPanelOpacity = read("Opacity panel", "Panel opacity", mPanelOpacity);
+        mNetherY = read("Y Nether", "Nether Y", mNetherY);
+        mShowThrows = read("Tampilkan lemparan", "Show throws", mShowThrows);
+        const std::string lang = read("Bahasa (Language)", "Language", std::to_string(mLang));
         mLang = (lang == "English" || (!lang.empty() && lang[0] == '1')) ? 1 : 0;
         Module::loadConfig(j);
         if (enabled && oldOpacity != mButtonOpacity) showButtons();
@@ -281,15 +323,17 @@ public:
 
     void saveConfig(nlohmann::json& j) override {
         Module::saveConfig(j);
-        j["language"] = std::to_string(mLang) + ",Indonesia,English";
-        j["positionX"] = positionX;
-        j["positionY"] = positionY;
-        j["textSize"] = mTextSize;
-        j["buttonOpacity"] = mButtonOpacity;
-        j["panelOpacity"] = mPanelOpacity;
-        j["netherY"] = mNetherY;
-        j["showThrows"] = mShowThrows;
-        j["manualXZYaw"] = "";
-        j["tambahButton"] = false;
+        if (mMenuLang < 0) mMenuLang = mLang;
+        const bool en = mMenuLang == 1;
+        j[en ? "Language" : "Bahasa (Language)"] = std::to_string(mLang) + ",Indonesia,English";
+        j["hudPosX"] = hudPosX;
+        j["hudPosY"] = hudPosY;
+        j[en ? "Text size" : "Ukuran teks"] = mTextSize;
+        j[en ? "Button opacity" : "Opacity tombol"] = mButtonOpacity;
+        j[en ? "Panel opacity" : "Opacity panel"] = mPanelOpacity;
+        j[en ? "Nether Y" : "Y Nether"] = mNetherY;
+        j[en ? "Show throws" : "Tampilkan lemparan"] = mShowThrows;
+        j["Manual X Z Yaw"] = "";
+        j[en ? "Add throw button" : "Tambah lemparan button"] = false;
     }
 };
